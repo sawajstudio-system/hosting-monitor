@@ -1,0 +1,123 @@
+name: "🎬Long"
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_telegram:
+        description: "Telegram par video aur status bhejein?"
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: sawaj-long-render
+  cancel-in-progress: false
+
+jobs:
+  render_long:
+    name: "🎥 Render Long Video"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      GH_TOKEN: ${{ secrets.TOKEN_GITHUB || github.token }}
+      TARGET_REPO: "${{ github.repository_owner }}/Development"
+      SEND_TELEGRAM: ${{ inputs.send_telegram }}
+      APP_LANG: "trilingual"
+
+      TELEGRAM_API_REPORT_TOKEN: ${{ secrets.TELEGRAM_API_REPORT_TOKEN }}
+      TELEGRAM_API_REPORT_CHAT_ID: ${{ secrets.TELEGRAM_API_REPORT_CHAT_ID }}
+
+      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+      GDRIVE_F_LONG_ID: ${{ secrets.GDRIVE_F_LONG_ID }}
+      GDRIVE_F_SHORT_ID: ${{ secrets.GDRIVE_F_SHORT_ID }}
+      GDRIVE_F_STORY_ID: ${{ secrets.GDRIVE_F_STORY_ID }}
+      GDRIVE_F_RECYCLE_ID: ${{ secrets.GDRIVE_F_RECYCLE_ID }}
+
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      ANGES_API_KEY: ${{ secrets.ANGES_API_KEY }}
+      HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
+
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      COVERR_API_KEY: ${{ secrets.COVERR_API_KEY }}
+      FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+
+    steps:
+      - name: "1. Install FFmpeg, Fonts & Python Packages"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ffmpeg \
+            fonts-noto \
+            fonts-noto-core \
+            fonts-noto-cjk \
+            fonts-noto-color-emoji \
+            fonts-dejavu-core \
+            fontconfig \
+            python3-pil
+          sudo fc-cache -f -v >/dev/null 2>&1 || true
+
+          python -m pip install --upgrade pip
+          pip install requests edge-tts Pillow mutagen numpy PyYAML
+
+      - name: "2. Clone Development Repo"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          WORK_DIR="$GITHUB_WORKSPACE/dev_repo"
+          rm -rf "$WORK_DIR"
+          AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $AUTH_B64" \
+            clone "https://github.com/${TARGET_REPO}.git" "$WORK_DIR"
+          unset AUTH_B64
+
+      - name: "3. Render Long Video & Upload Drive/Telegram"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$GITHUB_WORKSPACE/dev_repo/Sawaj studio/video"
+          export PYTHONPATH="$PWD:$PWD/bot:$PWD/bot/video_worker"
+          export APP_LANG="trilingual"
+
+          OUT_JSON="$(python -u main.py long --lang "${APP_LANG}")"
+          echo "$OUT_JSON"
+
+          TOKEN="${TELEGRAM_API_REPORT_TOKEN:-}"
+          CHAT_ID="${TELEGRAM_API_REPORT_CHAT_ID:-}"
+
+          if [[ "$SEND_TELEGRAM" == "true" && -n "$TOKEN" && -n "$CHAT_ID" ]]; then
+            curl -fsS --max-time 30 -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+              -d "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=🎬 Sawaj Studio (long):\n${OUT_JSON: -1500}" >/dev/null || true
+
+            for img in bot/video_worker/temp_12/*long*_overlay.png; do
+              [[ -f "$img" ]] && curl -fsS --max-time 60 -X POST "https://api.telegram.org/bot${TOKEN}/sendPhoto" \
+                -F "chat_id=${CHAT_ID}" \
+                -F "photo=@${img}" \
+                -F "caption=Frame Preview (long)" >/dev/null || true
+            done
+
+            for vid in bot/video_worker/temp_12/*long*_output.mp4; do
+              [[ -f "$vid" ]] && curl -fsS --max-time 240 -X POST "https://api.telegram.org/bot${TOKEN}/sendVideo" \
+                -F "chat_id=${CHAT_ID}" \
+                -F "video=@${vid}" \
+                -F "caption=Sawaj Studio Video (long)" >/dev/null || true
+            done
+          fi
+
+      - name: "4. Cleanup Workspace"
+        if: always()
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/dev_repo" 2>/dev/null || true
